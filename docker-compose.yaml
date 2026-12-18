@@ -1,0 +1,15 @@
+services:
+  msc4604-bot:
+    image: ghcr.io/ricardo-duarte-av/msc4604-bot:latest
+    # To build locally instead of pulling the CI image:
+    # build: .
+    container_name: msc4604-bot
+    restart: unless-stopped
+    volumes:
+      # Copy sample.config.yaml to config.yaml and fill it in.
+      - ./config.yaml:/config/config.yaml:ro
+      # Persists the login session (access token + device ID) across restarts.
+      - msc4604-bot-data:/data
+
+volumes:
+  msc4604-bot-data:

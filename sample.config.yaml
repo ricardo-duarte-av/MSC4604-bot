@@ -1,0 +1,22 @@
+# Copy this file to config.yaml and fill it in.
+
+# Homeserver base URL (client-server API).
+server_url: https://matrix.example.com
+# The room the bot joins and obeys commands in. A room alias (#room:example.com) also works.
+# The bot must be invited first, unless the room is public.
+room_id: "!abcdefghijklmnop:example.com"
+# Bot account: full MXID (@bot:example.com) or just the localpart.
+user: "@buttonbot:example.com"
+pass: "change-me"
+
+# --- Optional ---
+# Where the login session is stored, so restarts reuse the same device.
+# In the Docker image this is /data (a volume); the default outside Docker is ./data.
+data_dir: /data
+# Sigils for text commands. "!demo" and "/demo" both work by default.
+# MSC4391 structured commands (m.bot.command) need no sigil.
+prefixes: ["!", "/"]
+# Display name of the bot's device.
+device_name: MSC4604 buttons bot
+# trace, debug, info, warn, error
+log_level: info
