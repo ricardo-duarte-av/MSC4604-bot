@@ -26,6 +26,15 @@ func (b *Bot) handlers() []*H {
 		{Name: "targeted", Description: desc("Buttons restricted with target_users"), Parameters: noParams(), Func: b.cmdTargeted},
 		{Name: "disabled", Description: desc("Buttons without an action (disabled)"), Parameters: noParams(), Func: b.cmdDisabled},
 		{Name: "thread", Description: desc("Buttons inside a thread"), Parameters: noParams(), Func: b.cmdThread},
+		{
+			// Optional params are only parsed positionally from text if they're the tail param.
+			Name: "hide", Aliases: []string{"hidden", "hide_invocation"}, Func: b.cmdHide, TailParam: "mode",
+			Description: desc("Force hide_invocation on/off on all command buttons, or back to each demo's default. No argument toggles on/off."),
+			Parameters: []*cmdschema.Parameter{{
+				Key: "mode", Schema: cmdschema.Enum("on", "off", "default"), Optional: true,
+				Description: desc("on, off or default; omit to toggle"),
+			}},
+		},
 		{Name: "params", Description: desc("Command buttons with every MSC4391 parameter type"), Parameters: noParams(), Func: b.cmdParams},
 		{
 			Name: "counter", Description: desc("A message whose buttons are updated with edits"), Parameters: noParams(), Func: b.cmdCounter,
@@ -40,7 +49,7 @@ func (b *Bot) handlers() []*H {
 		// Targets for command buttons. Each one reports exactly what the client sent.
 		{Name: "ping", Description: desc("Reply with pong and invocation details"), Parameters: noParams(), Func: b.cmdPing},
 		{
-			Name: "meow", Description: desc("Meow a number of times"), Func: b.cmdMeow,
+			Name: "meow", Description: desc("Meow a number of times"), Func: b.cmdMeow, TailParam: "count",
 			Parameters: []*cmdschema.Parameter{{
 				Key: "count", Schema: cmdschema.PrimitiveTypeInteger.Schema(), Optional: true,
 				Description: desc("Number of meows to send"),
@@ -69,6 +78,8 @@ func (b *Bot) cmdHelp(ce *CE) {
 		h := b.proc.GetHandler(c)
 		fmt.Fprintf(&sb, "<li><code>%s%s</code> – %s</li>", p, c, escapeHTML(h.Description.Text[0].Body))
 	}
+	fmt.Fprintf(&sb, "</ul><b>Settings</b><ul><li><code>%shide [on|off|default]</code> – %s (now: <b>%s</b>)</li>",
+		p, escapeHTML(b.proc.GetHandler("hide").Description.Text[0].Body), b.HideMode())
 	sb.WriteString("</ul><b>Button targets</b><ul>")
 	fmt.Fprintf(&sb, "<li><code>%sping</code>, <code>%smeow [count]</code>, <code>%secho [text]</code>, <code>%ssecret</code></li></ul>", p, p, p, p)
 	b.notice(ce, sb.String())
@@ -249,6 +260,60 @@ func (b *Bot) cmdParams(ce *CE) {
 				Param("text", Prim(cmdschema.PrimitiveTypeString), "Some text"))},
 		},
 	})
+}
+
+func (b *Bot) cmdHide(ce *CE) {
+	var args struct {
+		Mode string `json:"mode"`
+	}
+	if len(ce.StructuredArgs) > 0 {
+		if err := ce.ParseArgs(&args); err != nil {
+			b.notice(ce, "Invalid arguments: "+escapeHTML(err.Error()))
+			return
+		}
+	}
+	if args.Mode == "" {
+		// mautrix drops an optional text argument that doesn't match the enum, so look at the raw
+		// text too: an invalid value must be rejected, not treated as "no argument" (= toggle).
+		args.Mode = strings.TrimSpace(ce.RawArgs)
+	}
+	var mode HideMode
+	switch strings.ToLower(args.Mode) {
+	case "":
+		// No argument toggles forced on <-> forced off (from default, it goes to on).
+		if b.HideMode() == HideOn {
+			mode = HideOff
+		} else {
+			mode = HideOn
+		}
+	case "on", "true":
+		mode = HideOn
+	case "off", "false":
+		mode = HideOff
+	case "default":
+		mode = HideDefault
+	default:
+		b.notice(ce, fmt.Sprintf("Unknown mode <code>%s</code>; use on, off or default.", escapeHTML(args.Mode)))
+		return
+	}
+	b.SetHideMode(mode)
+	ce.Log.Info().Str("mode", string(mode)).Msg("Changed hide_invocation mode")
+
+	var explain string
+	switch mode {
+	case HideOn:
+		explain = "Every command button will now have <code>hide_invocation: true</code>: clicks should arrive as hidden <code>" +
+			EventCommandInvocation.Type + "</code> events."
+	case HideOff:
+		explain = "Every command button will now have <code>hide_invocation: false</code>: clicks should arrive as visible <code>m.room.message</code> events."
+	default:
+		explain = "Each demo uses its own <code>hide_invocation</code> setting again."
+	}
+	msg := fmt.Sprintf("<b>hide_invocation: %s</b><br>%s<br>This applies to buttons sent or edited from now on; existing buttons are unchanged.", mode, explain)
+	if !b.publishCommands(ce.Ctx) {
+		msg += "<br>⚠️ Couldn't update the MSC4391 command descriptions (no permission to send state events?)."
+	}
+	b.notice(ce, msg)
 }
 
 // --- counter: buttons that change through edits ---

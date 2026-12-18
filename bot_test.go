@@ -311,3 +311,140 @@ func TestPublishCommands(t *testing.T) {
 		t.Errorf("secret should be published with hide_invocation")
 	}
 }
+
+// commandButtonsHidden returns hide_invocation for every command button in the sent events.
+func commandButtonsHidden(t *testing.T, events []sent) []bool {
+	t.Helper()
+	var out []bool
+	for _, e := range events {
+		list, _ := e.Content[ButtonsKey].([]any)
+		for _, item := range list {
+			act, _ := item.(map[string]any)["action"].(map[string]any)
+			if act == nil || act["type"] != "command" {
+				continue
+			}
+			hidden, _ := act["hide_invocation"].(bool)
+			out = append(out, hidden)
+		}
+	}
+	return out
+}
+
+func TestHideToggle(t *testing.T) {
+	bot, hs := newTestBot(t)
+
+	sendActions := func() []bool {
+		bot.HandleEvent(ctx(), textCmd(t, "!actions"))
+		return commandButtonsHidden(t, hs.take())
+	}
+	// Default: the actions demo mixes visible and hidden command buttons.
+	def := sendActions()
+	if !slicesContain(def, true) || !slicesContain(def, false) {
+		t.Fatalf("default mode should mix hidden and visible buttons, got %v", def)
+	}
+
+	cases := []struct {
+		input string
+		want  HideMode
+	}{
+		{"!hide on", HideOn},
+		{"/hide off", HideOff},
+		{"!hide", HideOn},  // toggle off -> on
+		{"!hide", HideOff}, // toggle on -> off
+		{"!hide_invocation default", HideDefault},
+		{"!hide", HideOn}, // toggle default -> on
+	}
+	for _, c := range cases {
+		bot.HandleEvent(ctx(), textCmd(t, c.input))
+		events := hs.take()
+		if got := bot.HideMode(); got != c.want {
+			t.Fatalf("%q: mode = %s, want %s", c.input, got, c.want)
+		}
+		// The command descriptions are republished to match.
+		descs := 0
+		for _, e := range events {
+			if e.Type != "org.matrix.msc4391.command_description" {
+				continue
+			}
+			descs++
+			hidden, _ := e.Content["hide_invocation"].(bool)
+			cmd := e.Content["command"].(string)
+			want := c.want == HideOn || (c.want == HideDefault && hiddenCommands[cmd])
+			if hidden != want {
+				t.Errorf("%q: description %q hide_invocation = %v, want %v", c.input, cmd, hidden, want)
+			}
+		}
+		if descs == 0 {
+			t.Errorf("%q: command descriptions were not republished", c.input)
+		}
+		got := sendActions()
+		for _, h := range got {
+			if c.want == HideOn && !h || c.want == HideOff && h {
+				t.Errorf("%q: buttons not forced %s: %v", c.input, c.want, got)
+				break
+			}
+		}
+	}
+
+	bot.HandleEvent(ctx(), textCmd(t, "!hide sideways"))
+	if bot.HideMode() != HideOn {
+		t.Errorf("invalid mode changed state to %s", bot.HideMode())
+	}
+}
+
+func TestHideAppliesToCounterEdits(t *testing.T) {
+	bot, hs := newTestBot(t)
+	bot.SetHideMode(HideOff)
+	bot.HandleEvent(ctx(), textCmd(t, "!counter"))
+	for _, h := range commandButtonsHidden(t, hs.take()) {
+		if h {
+			t.Fatal("counter buttons should be visible when forced off")
+		}
+	}
+	var counterID id.EventID
+	for k := range bot.counters {
+		counterID = k
+	}
+	// A visible invocation of a counter button still edits the counter.
+	bot.HandleEvent(ctx(), makeEvent(t, event.EventMessage, map[string]any{
+		"msgtype": "m.text", "body": `Clicked "+1"`,
+		"m.mentions":   map[string]any{"user_ids": []string{botUser.String()}},
+		BotCommandKey:  map[string]any{"command": "counter inc"},
+		ButtonPressKey: map[string]any{"event_id": counterID, "button_id": "inc"},
+	}))
+	ev := hs.take()
+	if len(ev) != 1 {
+		t.Fatalf("expected 1 edit, got %d", len(ev))
+	}
+	nc := ev[0].Content["m.new_content"].(map[string]any)
+	if !strings.HasPrefix(nc["body"].(string), "Counter: 1.") {
+		t.Errorf("unexpected body %q", nc["body"])
+	}
+	if hidden := commandButtonsHidden(t, []sent{{Content: nc}}); slicesContain(hidden, true) {
+		t.Errorf("edited counter buttons should stay visible: %v", hidden)
+	}
+}
+
+func slicesContain(s []bool, v bool) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTextArguments(t *testing.T) {
+	bot, hs := newTestBot(t)
+	bot.HandleEvent(ctx(), textCmd(t, "!meow 3"))
+	ev := hs.take()
+	if len(ev) != 1 || !strings.Contains(ev[0].Content["body"].(string), "meow meow meow") ||
+		strings.Contains(ev[0].Content["body"].(string), "meow meow meow meow") {
+		t.Fatalf("!meow 3 didn't meow three times: %v", ev)
+	}
+	bot.HandleEvent(ctx(), textCmd(t, "!meow"))
+	ev = hs.take()
+	if len(ev) != 1 || strings.Contains(ev[0].Content["body"].(string), "meow meow") {
+		t.Fatalf("!meow didn't meow once: %v", ev)
+	}
+}

@@ -27,10 +27,69 @@ type Bot struct {
 
 	counterLock sync.Mutex
 	counters    map[id.EventID]*counterState
+
+	hideLock sync.RWMutex
+	hideMode HideMode
+}
+
+// HideMode overrides hide_invocation on every command button the bot sends (and in its published
+// MSC4391 command descriptions), so clients can be tested with both values.
+type HideMode string
+
+const (
+	HideDefault HideMode = "default" // each demo's own choice
+	HideOn      HideMode = "on"      // force hide_invocation: true
+	HideOff     HideMode = "off"     // force hide_invocation: false
+)
+
+func (b *Bot) HideMode() HideMode {
+	b.hideLock.RLock()
+	defer b.hideLock.RUnlock()
+	return b.hideMode
+}
+
+func (b *Bot) SetHideMode(mode HideMode) {
+	b.hideLock.Lock()
+	b.hideMode = mode
+	b.hideLock.Unlock()
+}
+
+// applyHideMode rewrites hide_invocation on msg's command buttons according to the current mode.
+func (b *Bot) applyHideMode(msg *Message) {
+	mode := b.HideMode()
+	if mode == HideDefault {
+		return
+	}
+	changed := false
+	for _, btn := range msg.Buttons {
+		if btn.Action != nil && btn.Action.Type == ActionCommand {
+			btn.Action.HideInvocation = mode == HideOn
+			changed = true
+		}
+	}
+	if changed {
+		note := fmt.Sprintf("\n\n(hide_invocation forced %s on all command buttons)", mode)
+		msg.Body += note
+		if msg.HTML != "" {
+			msg.HTML += fmt.Sprintf("<br><br><i>(<code>hide_invocation</code> forced <b>%s</b> on all command buttons)</i>", mode)
+		}
+	}
+}
+
+// commandHidden says whether a published command description should have hide_invocation: true.
+func (b *Bot) commandHidden(command string) bool {
+	switch b.HideMode() {
+	case HideOn:
+		return true
+	case HideOff:
+		return false
+	default:
+		return hiddenCommands[command]
+	}
 }
 
 func NewBot(cli *mautrix.Client, cfg *Config) *Bot {
-	b := &Bot{cli: cli, cfg: cfg, counters: make(map[id.EventID]*counterState)}
+	b := &Bot{cli: cli, cfg: cfg, counters: make(map[id.EventID]*counterState), hideMode: HideDefault}
 	b.proc = commands.NewProcessor[*Bot](cli)
 	b.proc.Meta = b
 	b.proc.LogArgs = true
@@ -64,7 +123,9 @@ func (b *Bot) Init(ctx context.Context) {
 	b.publishCommands(ctx)
 }
 
-func (b *Bot) publishCommands(ctx context.Context) {
+// publishCommands publishes (or updates) the description of every command. It returns false if
+// the bot isn't allowed to send state events in the room.
+func (b *Bot) publishCommands(ctx context.Context) bool {
 	log := zerolog.Ctx(ctx)
 	for _, spec := range b.proc.AllSpecs() {
 		if err := spec.Validate(); err != nil {
@@ -75,17 +136,18 @@ func (b *Bot) publishCommands(ctx context.Context) {
 		raw, _ := json.Marshal(spec)
 		var content map[string]any
 		_ = json.Unmarshal(raw, &content)
-		if hiddenCommands[spec.Command] {
+		if b.commandHidden(spec.Command) {
 			content[HideInvocationKey] = true
 		}
 		_, err := b.cli.SendStateEvent(ctx, b.cfg.RoomID, event.StateMSC4391BotCommand, spec.StateKey(b.cli.UserID), content)
 		if err != nil {
 			log.Warn().Err(err).Str("command", spec.Command).
 				Msg("Failed to publish command description (does the bot have permission to send state events?)")
-			return
+			return false
 		}
 	}
 	log.Info().Int("count", len(b.proc.AllSpecs())).Msg("Published MSC4391 command descriptions")
+	return true
 }
 
 // HandleEvent feeds both visible (m.room.message) and hidden (command_invocation) commands into
@@ -174,10 +236,12 @@ func (b *Bot) sendRaw(ce *CE, content map[string]any) id.EventID {
 
 func (b *Bot) send(ce *CE, msg *Message) id.EventID {
 	relate(ce, msg)
+	b.applyHideMode(msg)
 	return b.sendRaw(ce, msg.Raw())
 }
 
 func (b *Bot) edit(ce *CE, target id.EventID, msg *Message) {
+	b.applyHideMode(msg)
 	b.sendRaw(ce, msg.EditRaw(target))
 }
 
@@ -227,5 +291,5 @@ func (b *Bot) reportInvocation(ce *CE, title string) {
 
 func noParams() []*cmdschema.Parameter { return []*cmdschema.Parameter{} }
 
-// hiddenCommands get hide_invocation: true in their published MSC4391 description.
+// hiddenCommands get hide_invocation: true in their published MSC4391 description (in HideDefault mode).
 var hiddenCommands = map[string]bool{"secret": true, "counter inc": true, "counter dec": true, "counter reset": true, "counter lock": true}

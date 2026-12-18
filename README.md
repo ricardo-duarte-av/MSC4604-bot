@@ -18,7 +18,14 @@ The bot obeys text commands with a `!` or `/` sigil (configurable). It also obey
 | `!disabled` | Styled buttons with no `action` |
 | `!thread` | Buttons inside a thread. Invocations must carry `m.thread`, and the bot answers in the thread. |
 | `!params` | `command` buttons using every MSC4391 schema: each primitive type, array, union, string/int/bool literals with labels, optional parameters, `static_default_value`, plus params with `hide_invocation` |
+| `!hide [on\|off\|default]` | Not a demo: overrides `hide_invocation` on all command buttons (see below) |
 | `!counter` | Hidden-invocation buttons that edit the message (`m.replace`) to update the count. "Lock" edits all buttons to disabled. |
+
+### Testing with `hide_invocation` on and off
+
+`!hide on` forces `hide_invocation: true` on every command button the bot sends from then on, including buttons in counter edits. Clicks should then arrive as hidden `org.matrix.msc4391.command_invocation` events. `!hide off` forces `false`, so clicks should arrive as visible `m.room.message` events. `!hide default` returns to each demo's own mix, and `!hide` with no argument toggles between on and off.
+
+The setting also updates the bot's published command descriptions. It doesn't change buttons that were already sent, and it resets to `default` when the bot restarts. Each affected message says which mode was forced.
 
 The command buttons call these targets. Each one replies with exactly what the client sent: invocation kind, arguments, `m.button_press`, and thread.
 
